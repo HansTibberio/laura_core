@@ -61,6 +61,28 @@ pub(crate) const KEY_CASTLE: [u64; CastleRights::NUM_CASTLING_RIGHTS] = [
 /// different players' turns.
 pub(crate) const KEY_SIDE: u64 = 5862962466813393681;
 
+/// Zobrist key of `piece` standing on `square`.
+#[inline(always)]
+pub(crate) fn piece_square_key(piece: Piece, square: Square) -> u64 {
+    unsafe {
+        *KEY_PIECE_SQUARE
+            .get_unchecked(piece.to_index())
+            .get_unchecked(square.to_index())
+    }
+}
+
+/// Zobrist key of an en passant target on `square`.
+#[inline(always)]
+pub(crate) fn enpassant_key(square: Square) -> u64 {
+    unsafe { *KEY_ENPASSANT.get_unchecked(square.to_index()) }
+}
+
+/// Zobrist key of the castling rights `castle`.
+#[inline(always)]
+pub(crate) fn castle_key(castle: CastleRights) -> u64 {
+    unsafe { *KEY_CASTLE.get_unchecked(castle.to_index()) }
+}
+
 /// `Zobrist` is a struct that stores a Zobrist hash value, which is a 64-bit
 /// integer used to uniquely identify a specific board position in chess.
 /// Zobrist hashing is efficient for calculating incremental changes in
