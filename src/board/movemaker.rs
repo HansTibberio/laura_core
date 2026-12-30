@@ -17,11 +17,14 @@
     along with Laura-Core. If not, see <https://www.gnu.org/licenses/>.
 */
 
+use crate::zobrist::{KEY_SIDE, castle_key, enpassant_key, piece_square_key};
 #[allow(unused_imports)]
 use crate::{
     AllMoves, BitBoard, Board, CastleRights, Color, Move, MoveType, Piece, PieceType, SanBuffered,
     Square, Zobrist, gen_moves, get_rook_castling, to_san,
 };
+use crate::{get_bishop_attacks, get_bishop_rays, get_knight_attacks, get_pawn_attacks};
+use crate::{get_rook_attacks, get_rook_rays};
 
 // This implementation is based on the approach used in Carp,
 // which provides a clear and efficient way to apply moves and handling null moves to the board.
@@ -37,85 +40,168 @@ impl Board {
     ///
     /// # Panics
     /// The function will panic if the source and destination squares of the move are the same.
+    #[inline]
     pub fn make_move(&self, mv: Move) -> Board {
-        let mut board: Board = *self;
+        // Dispatch once on the side to move so that every color-dependent operation
+        // in the body is resolved at compile time.
+        match self.side {
+            Color::White => self.make_move_for::<{ Color::White as usize }>(mv),
+            Color::Black => self.make_move_for::<{ Color::Black as usize }>(mv),
+        }
+    }
+
+    /// Color-specialized body of [`Board::make_move`]. `SIDE` must equal `self.side`.
+    ///
+    /// The new position is only ever modified through direct field assignments (never
+    /// through `&mut` borrows of the whole board), which lets the compiler build it
+    /// straight into the caller's destination instead of copying it a second time.
+    #[inline(always)]
+    fn make_move_for<const SIDE: usize>(&self, mv: Move) -> Board {
+        // SAFETY: only called from `make_move` after matching on `self.side`.
+        unsafe { core::hint::assert_unchecked(self.side as usize == SIDE) };
 
         // Ensure the source and destination squares are different.
         assert_ne!(mv.get_src(), mv.get_dest());
 
+        let us: Color = self.side;
+        let them: Color = !us;
         let src: Square = mv.get_src();
         let dest: Square = mv.get_dest();
         let move_type: MoveType = mv.get_type();
         let is_capture: bool = mv.is_capture();
 
         let piece: Piece = unsafe { self.piece_on(src).unwrap_unchecked() };
-        let piece_type: PieceType = piece.piece_type();
 
-        // Remove the piece from its source square
-        board.remove_piece(src);
+        let mut board: Board = *self;
+        let mut hash: u64 = self.zobrist.0;
+
+        // Toggles `piece` of color `$color` on `square`: bitboards, piece map and hash.
+        //
+        // The piece type index is derived from the statically known color, which is
+        // cheaper than the generic `% 6`. Should `piece` not belong to `$color` (an
+        // illegal move), the index falls outside the bitboard array and the bounds
+        // check panics instead of silently corrupting the board.
+        macro_rules! toggle {
+            ($piece:expr, $color:expr, $square:expr, $map:expr) => {{
+                let piece: Piece = $piece;
+                let color: usize = $color as usize;
+                let square: Square = $square;
+                let mask: u64 = square.to_bitboard().0;
+                let index: usize = piece.to_index().wrapping_sub(color * Piece::COUNT);
+                board.pieces_bitboard[index].0 ^= mask;
+                board.sides_bitboard[color].0 ^= mask;
+                board.piece_map[square.to_index()] = $map;
+                hash ^= piece_square_key(piece, square);
+            }};
+        }
 
         // Update fifty-move rule counter
-        board.fifty_move = if is_capture || piece_type == PieceType::Pawn {
+        board.fifty_move = if is_capture || piece == Piece::new(PieceType::Pawn, us) {
             0
         } else {
-            board.fifty_move + 1
+            self.fifty_move + 1
         };
 
-        if board.side == Color::Black {
-            board.full_move = board.full_move.saturating_add(1);
+        if us == Color::Black {
+            board.full_move = self.full_move.saturating_add(1);
         }
 
-        // Handle special move types (En Passant, Castling, Captures)
-        match move_type {
-            MoveType::EnPassant => {
-                board.remove_piece(dest.forward(!self.side));
-            }
-            MoveType::KingCastle | MoveType::QueenCastle => {
-                let rook: Piece = Piece::new(PieceType::Rook, self.side);
-                let (rook_src, rook_dest) = get_rook_castling(dest);
-                board.remove_piece(rook_src);
-                board.set_piece(rook, rook_dest);
-            }
-            _ if is_capture => {
-                board.remove_piece(dest);
-            }
-            _ => {}
+        // Remove the captured piece (the victim sits behind `dest` for en passant).
+        if is_capture {
+            let victim: Square = if move_type == MoveType::EnPassant {
+                dest.forward(them)
+            } else {
+                dest
+            };
+            let captured: Piece = unsafe { self.piece_on(victim).unwrap_unchecked() };
+            toggle!(captured, them, victim, None);
         }
 
-        // Handle promotions or move the piece to its destination
+        // Move (or promote) the piece.
+        toggle!(piece, us, src, None);
         if mv.is_promotion() {
-            board.set_piece(mv.get_prom(self.side), dest);
+            let promoted: Piece = mv.get_prom(us);
+            toggle!(promoted, us, dest, Some(promoted));
         } else {
-            board.set_piece(piece, dest);
+            toggle!(piece, us, dest, Some(piece));
+        }
+
+        // Move the rook when castling.
+        if matches!(move_type, MoveType::KingCastle | MoveType::QueenCastle) {
+            let rook: Piece = Piece::new(PieceType::Rook, us);
+            let (rook_src, rook_dest) = get_rook_castling(dest);
+            toggle!(rook, us, rook_src, None);
+            toggle!(rook, us, rook_dest, Some(rook));
         }
 
         // Update en passant square and Zobrist hash
+        board.enpassant_square = None;
         if let Some(square) = self.enpassant_square {
-            board.enpassant_square = None;
-            board.zobrist.hash_enpassant(square);
+            hash ^= enpassant_key(square);
         }
 
         if move_type == MoveType::DoublePawn {
-            let enpassant_target: Square = src.forward(self.side);
+            let enpassant_target: Square = src.forward(us);
             board.enpassant_square = Some(enpassant_target);
-            board.zobrist.hash_enpassant(enpassant_target);
+            hash ^= enpassant_key(enpassant_target);
         }
 
         // Update castling rights and Zobrist hash
         let new_castling_rights: CastleRights = self.castling.update(src, dest);
         board.castling = new_castling_rights;
-        board
-            .zobrist
-            .swap_castle_hash(self.castling, new_castling_rights);
+        hash ^= castle_key(self.castling) ^ castle_key(new_castling_rights);
 
         // Toggle side to move and update Zobrist hash
-        board.side = !self.side;
-        board.zobrist.hash_side();
+        board.side = them;
+        board.zobrist = Zobrist(hash ^ KEY_SIDE);
 
-        // Recalculate checkers for the new board state
-        board.checkers = board.checkers();
+        // Recalculate checkers for the new board state.
+        //
+        // The side that just moved could not have been giving check before the move, so
+        // any slider check must be either direct (the piece landed on a king ray) or
+        // discovered (the source square, an en passant victim or a castling rook). When
+        // none of the touched squares lie on the enemy king's rays, only leapers need to
+        // be tested.
+        let ours: u64 = board.sides_bitboard[us as usize].0;
+        let occupied: u64 = ours | board.sides_bitboard[them as usize].0;
+        macro_rules! pieces {
+            ($piece_type:ident) => {
+                board.pieces_bitboard[PieceType::$piece_type as usize].0 & ours
+            };
+        }
+        let king: Square = BitBoard(
+            board.pieces_bitboard[PieceType::King as usize].0
+                & board.sides_bitboard[them as usize].0,
+        )
+        .lsb_square();
 
-        // Return the updated board
+        let touched: u64 = if matches!(
+            move_type,
+            MoveType::EnPassant | MoveType::KingCastle | MoveType::QueenCastle
+        ) {
+            u64::MAX
+        } else {
+            src.to_bitboard().0 | dest.to_bitboard().0
+        };
+
+        let mut checkers: u64 = (pieces!(Knight) & get_knight_attacks(king).0)
+            | (pieces!(Pawn) & get_pawn_attacks(them, king).0);
+
+        let bishop_rays: u64 = get_bishop_rays(king).0;
+        let rook_rays: u64 = get_rook_rays(king).0;
+        if (bishop_rays | rook_rays) & touched != 0 {
+            let queens: u64 = pieces!(Queen);
+            let diagonal: u64 = (pieces!(Bishop) | queens) & bishop_rays;
+            if diagonal != 0 {
+                checkers |= diagonal & get_bishop_attacks(king, BitBoard(occupied)).0;
+            }
+            let linear: u64 = (pieces!(Rook) | queens) & rook_rays;
+            if linear != 0 {
+                checkers |= linear & get_rook_attacks(king, BitBoard(occupied)).0;
+            }
+        }
+        board.checkers = BitBoard(checkers);
+
         board
     }
 

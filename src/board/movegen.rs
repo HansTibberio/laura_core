@@ -17,6 +17,9 @@
     along with Laura-Core. If not, see <https://www.gnu.org/licenses/>.
 */
 
+use crate::generate::king::KING_ATTACKS;
+use crate::generate::knight::KNIGHT_ATTACKS;
+use crate::generate::rays::{BISHOP_RAYS, ROOK_RAYS};
 use crate::get_king_attacks;
 use crate::get_knight_attacks;
 use crate::get_pawn_attacks;
@@ -24,7 +27,9 @@ use crate::{DESTINATION, KING_SIDE, MEDIUM, PRESENCE, QUEEN_SIDE, SOURCE};
 use crate::{get_between, get_bishop_rays, get_rook_rays};
 use crate::{get_bishop_attacks, get_rook_attacks};
 
-use crate::{BitBoard, Board, Call_Handler, Enumerate_Moves, Move, MoveList, MoveType, Square};
+use crate::{
+    BitBoard, Board, Call_Handler, Color, Enumerate_Moves, Move, MoveList, MoveType, Square,
+};
 
 // This file is responsible for generating legal moves for pieces, which is a core
 // part of the chess engine's functionality. It works with bitboards and evaluates
@@ -133,17 +138,74 @@ pub fn gen_moves<M: MoveFilter>(board: &Board) -> MoveList {
 /// assert!(!moves.is_empty());
 /// ```
 #[inline(always)]
-pub fn enumerate_legal_moves<M, F>(board: &Board, mut handler: F) -> bool
+pub fn enumerate_legal_moves<M, F>(board: &Board, handler: F) -> bool
 where
     M: MoveFilter,
     F: FnMut(Move) -> bool,
 {
+    // Dispatch once on the side to move so that every color-dependent shift, mask and
+    // table index below is resolved at compile time in each specialized copy.
+    match board.side {
+        Color::White => {
+            enumerate_legal_moves_for::<{ Color::White as usize }, M, F>(board, handler)
+        }
+        Color::Black => {
+            enumerate_legal_moves_for::<{ Color::Black as usize }, M, F>(board, handler)
+        }
+    }
+}
+
+/// Color-specialized body of [`enumerate_legal_moves`].
+///
+/// `SIDE` must match `board.side`; this is promised to the optimizer so that it can
+/// constant-fold every `board.side` access in the inlined move generation code.
+#[inline(always)]
+fn enumerate_legal_moves_for<const SIDE: usize, M, F>(board: &Board, mut handler: F) -> bool
+where
+    M: MoveFilter,
+    F: FnMut(Move) -> bool,
+{
+    // SAFETY: only called from `enumerate_legal_moves` after matching on `board.side`.
+    unsafe { core::hint::assert_unchecked(board.side as usize == SIDE) };
+
+    let king_square: Square = board.allied_king().lsb_square();
+    let king_targets: BitBoard = get_king_attacks(king_square) & !board.allied_presence();
+    let side: usize = board.side as usize;
+    let occupied: BitBoard = board.combined_bitboard();
+    let castle_possible: bool = M::QUIETS
+        && board.checkers.is_empty()
+        && ((board.castling.has_kingside(board.side)
+            && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+            || (board.castling.has_queenside(board.side)
+                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
+
+    // The threat map is only needed when the king has somewhere to go.
+    let threats: BitBoard = if !king_targets.is_empty() || castle_possible {
+        threatened_squares(board, king_square, castle_possible)
+    } else {
+        BitBoard::EMPTY
+    };
     let (diagonal_pins, linear_pins) = pinners(board);
-    match board.checkers.count_bits() {
+    // Number of checkers (0, 1 or 2+). Without a hardware `popcnt`, a couple of bit
+    // tricks are cheaper than a software population count.
+    #[cfg(target_feature = "popcnt")]
+    let num_checkers: u32 = board.checkers.count_bits();
+    #[cfg(not(target_feature = "popcnt"))]
+    let num_checkers: u32 = {
+        let checkers: u64 = board.checkers.0;
+        (checkers != 0) as u32 + (checkers & checkers.wrapping_sub(1) != 0) as u32
+    };
+    match num_checkers {
         0 => {
-            Enumerate_Moves!(false, board, diagonal_pins, linear_pins, handler);
-            if M::QUIETS {
-                enumerate_castling_moves(board, &mut handler);
+            // Most positions have no pinned pieces: a dedicated copy with empty pin
+            // masks lets the compiler drop every pin-related mask and loop.
+            if (diagonal_pins | linear_pins).is_empty() {
+                Enumerate_Moves!(false, board, BitBoard::EMPTY, BitBoard::EMPTY, handler);
+            } else {
+                Enumerate_Moves!(false, board, diagonal_pins, linear_pins, handler);
+            }
+            if castle_possible {
+                enumerate_castling_moves(board, threats, &mut handler);
             }
         }
         1 => {
@@ -151,12 +213,95 @@ where
         }
         _ => {}
     }
-    enumerate_king_moves::<M, F>(
-        board,
-        unsafe { board.allied_king().to_square().unwrap_unchecked() },
-        &mut handler,
-    );
+    enumerate_king_moves::<M, F>(board, king_square, king_targets & !threats, &mut handler);
     true
+}
+
+/// Builds, for every king square, the union of the empty-board `rays` of every square
+/// adjacent to the king. Any slider able to attack a king destination must lie on it.
+const fn neighbourhood_reach(
+    rays: &[BitBoard; Square::NUM_SQUARES],
+) -> [BitBoard; Square::NUM_SQUARES] {
+    let mut reach: [BitBoard; Square::NUM_SQUARES] = [BitBoard::EMPTY; Square::NUM_SQUARES];
+    let mut king: usize = 0;
+    while king < Square::NUM_SQUARES {
+        let mut neighbours: u64 = KING_ATTACKS[king].0;
+        let mut union: u64 = 0;
+        while neighbours != 0 {
+            union |= rays[neighbours.trailing_zeros() as usize].0;
+            neighbours &= neighbours - 1;
+        }
+        reach[king] = BitBoard(union);
+        king += 1;
+    }
+    reach
+}
+
+/// Union of the bishop rays of all squares adjacent to each king square.
+const BISHOP_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&BISHOP_RAYS);
+
+/// Union of the rook rays of all squares adjacent to each king square.
+const ROOK_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&ROOK_RAYS);
+
+/// Union of the knight attacks of all squares adjacent to each king square: the only
+/// squares from which an enemy knight can attack a king destination.
+const KNIGHT_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&KNIGHT_ATTACKS);
+
+/// Squares from which a knight attacks one of the castling squares, per side.
+const CASTLE_KNIGHT_REACH: [BitBoard; 2] = [
+    BitBoard(KNIGHT_ATTACKS[Square::C1 as usize].0 | KNIGHT_ATTACKS[Square::G1 as usize].0),
+    BitBoard(KNIGHT_ATTACKS[Square::C8 as usize].0 | KNIGHT_ATTACKS[Square::G8 as usize].0),
+];
+
+/// Union of the bishop rays of the castling squares, per side.
+const CASTLE_BISHOP_REACH: [BitBoard; 2] = [
+    BitBoard(BISHOP_RAYS[Square::C1 as usize].0 | BISHOP_RAYS[Square::G1 as usize].0),
+    BitBoard(BISHOP_RAYS[Square::C8 as usize].0 | BISHOP_RAYS[Square::G8 as usize].0),
+];
+
+/// Union of the rook rays of the castling squares, per side.
+const CASTLE_ROOK_REACH: [BitBoard; 2] = [
+    BitBoard(ROOK_RAYS[Square::C1 as usize].0 | ROOK_RAYS[Square::G1 as usize].0),
+    BitBoard(ROOK_RAYS[Square::C8 as usize].0 | ROOK_RAYS[Square::G8 as usize].0),
+];
+
+/// Computes the squares around the allied king (and the castling path when `castle`
+/// is set) that are attacked by the enemy side. The allied king is treated as
+/// transparent so that it cannot "hide" behind itself along a slider ray.
+///
+/// Only sliders lying on a ray that crosses the king's neighbourhood (precomputed per
+/// king square) pay for a magic lookup; the result is only meaningful for the squares
+/// adjacent to the king and, when `castle` is set, for the castling path.
+#[inline(always)]
+fn threatened_squares(board: &Board, king: Square, castle: bool) -> BitBoard {
+    let them = !board.side;
+    let side: usize = board.side as usize;
+    let occupied: BitBoard = board.combined_bitboard() ^ board.allied_king();
+
+    let pawns: BitBoard = board.enemy_pawns();
+    let mut threats: BitBoard = pawns.up_left(them) | pawns.up_right(them);
+
+    let mut knight_reach: BitBoard = KNIGHT_REACH[king.to_index()];
+    let mut bishop_reach: BitBoard = BISHOP_REACH[king.to_index()];
+    let mut rook_reach: BitBoard = ROOK_REACH[king.to_index()];
+    if castle {
+        knight_reach |= CASTLE_KNIGHT_REACH[side];
+        bishop_reach |= CASTLE_BISHOP_REACH[side];
+        rook_reach |= CASTLE_ROOK_REACH[side];
+    }
+
+    for src in board.enemy_knights() & knight_reach {
+        threats |= get_knight_attacks(src);
+    }
+
+    for src in board.enemy_queen_bishops() & bishop_reach {
+        threats |= get_bishop_attacks(src, occupied);
+    }
+    for src in board.enemy_queen_rooks() & rook_reach {
+        threats |= get_rook_attacks(src, occupied);
+    }
+
+    threats | get_king_attacks(board.enemy_king().lsb_square())
 }
 
 /// Enumerates the normal pawn moves for the given board, considering quiet moves and tactical moves.
@@ -361,7 +506,7 @@ where
     F: FnMut(Move) -> bool,
 {
     let pawns: BitBoard = src & !linear_pins;
-    let king_square: Square = unsafe { board.allied_king().to_square().unwrap_unchecked() };
+    let king_square: Square = board.allied_king().lsb_square();
 
     // En Passant captures
     if let Some(en_passant) = board.enpassant_square {
@@ -433,7 +578,7 @@ where
 /// The function checks if castling is available and whether the king and relevant squares are not under attack,
 /// and if there are no obstructions between the king and the rook.
 #[inline(always)]
-fn enumerate_castling_moves<F>(board: &Board, handler: &mut F) -> bool
+fn enumerate_castling_moves<F>(board: &Board, threats: BitBoard, handler: &mut F) -> bool
 where
     F: FnMut(Move) -> bool,
 {
@@ -444,8 +589,8 @@ where
         let dest: Square = DESTINATION[KING_SIDE][side];
 
         if (board.combined_bitboard() & PRESENCE[KING_SIDE][side]).is_empty()
-            && !board.attacked_square(MEDIUM[KING_SIDE][side], board.combined_bitboard())
-            && !board.attacked_square(dest, board.combined_bitboard())
+            && !threats.get_square(MEDIUM[KING_SIDE][side])
+            && !threats.get_square(dest)
         {
             Call_Handler!(handler, src, dest, KingCastle);
         }
@@ -457,8 +602,8 @@ where
         let dest: Square = DESTINATION[QUEEN_SIDE][side];
 
         if (board.combined_bitboard() & PRESENCE[QUEEN_SIDE][side]).is_empty()
-            && !board.attacked_square(MEDIUM[QUEEN_SIDE][side], board.combined_bitboard())
-            && !board.attacked_square(dest, board.combined_bitboard())
+            && !threats.get_square(MEDIUM[QUEEN_SIDE][side])
+            && !threats.get_square(dest)
         {
             Call_Handler!(handler, src, dest, QueenCastle);
         }
@@ -470,32 +615,21 @@ where
 /// Enumerates all legal king moves, ensuring the king does not move into an attacked square.
 /// The function considers both tactical (captures) and quiet moves based on the `MoveFilter` trait.
 #[inline(always)]
-fn enumerate_king_moves<M, F>(board: &Board, src: Square, handler: &mut F) -> bool
+fn enumerate_king_moves<M, F>(board: &Board, src: Square, king: BitBoard, handler: &mut F) -> bool
 where
     M: MoveFilter,
     F: FnMut(Move) -> bool,
 {
-    // Get all possible king moves, avoiding squares occupied by allied pieces.
-    let mut king: BitBoard = get_king_attacks(src) & !board.allied_presence();
-    let blockers: BitBoard = board.combined_bitboard().pop_square(src);
+    // `king` already holds the safe destinations (not allied, not threatened).
 
-    if !M::QUIETS {
-        king &= board.enemy_presence()
+    if M::TACTICALS {
+        for dest in king & board.enemy_presence() {
+            Call_Handler!(handler, src, dest, Capture);
+        }
     }
-    if !M::TACTICALS {
-        king &= !board.enemy_presence()
-    }
-
-    // Iterate through the possible king moves and ensure the king does not move into check.
-    for dest in king {
-        if !board.attacked_square(dest, blockers) {
-            let is_capture: bool = (board.enemy_presence().0 & dest.to_bitboard().0) != 0;
-            let move_type: MoveType = if is_capture {
-                MoveType::Capture
-            } else {
-                MoveType::Quiet
-            };
-            handler(Move::new(src, dest, move_type));
+    if M::QUIETS {
+        for dest in king & !board.enemy_presence() {
+            Call_Handler!(handler, src, dest, Quiet);
         }
     }
     true
@@ -719,50 +853,48 @@ where
 /// could be pinned.
 ///
 /// **How it works**:
-/// 1. Determines which squares could potentially contain pinned pieces.
-/// 2. Simulates removing those pieces to check if an enemy piece is attacking the king.
-/// 3. Collects all such pinning paths and returns them as bitboards.
+/// 1. Selects the enemy sliders lying on the king's empty-board rays (no magic lookups).
+/// 2. For each of them, inspects the squares between it and the king with a single
+///    `get_between` lookup: the line is kept when it holds at most one piece and that
+///    piece is allied (a pin), or no piece at all (a check).
+/// 3. Returns the union of the kept lines (diagonal and linear), including the slider
+///    squares so that capturing the pinner remains legal.
 #[inline(always)]
 pub fn pinners(board: &Board) -> (BitBoard, BitBoard) {
-    let king_square: Square = board.allied_king().to_square().unwrap();
-    let blockers_mask: BitBoard = board.combined_bitboard();
+    let king_square: Square = board.allied_king().lsb_square();
+    let occupied: BitBoard = board.combined_bitboard();
+    let allied: BitBoard = board.allied_presence();
 
-    let probe: BitBoard = (get_bishop_rays(king_square) | get_rook_rays(king_square))
-        & (board.enemy_queen_bishops() | board.enemy_queen_rooks());
+    // A slider pins (or checks) along its ray when the squares strictly between it and the
+    // king hold at most one piece, and that piece is ours. `get_between` includes the
+    // slider square itself, so the resulting line also allows capturing the pinner.
+    #[inline(always)]
+    fn pin_lines(
+        king: Square,
+        sliders: BitBoard,
+        occupied: BitBoard,
+        allied: BitBoard,
+    ) -> BitBoard {
+        let mut pins: BitBoard = BitBoard::EMPTY;
+        for slider in sliders {
+            let line: BitBoard = get_between(king, slider);
+            let blockers: u64 = (line.0 & occupied.0) ^ slider.to_bitboard().0;
+            if blockers & !allied.0 == 0 && blockers & blockers.wrapping_sub(1) == 0 {
+                pins |= line;
+            }
+        }
+        pins
+    }
 
-    if probe.is_empty() {
+    let diagonal_sliders: BitBoard = get_bishop_rays(king_square) & board.enemy_queen_bishops();
+    let linear_sliders: BitBoard = get_rook_rays(king_square) & board.enemy_queen_rooks();
+
+    if (diagonal_sliders | linear_sliders).is_empty() {
         return (BitBoard::EMPTY, BitBoard::EMPTY);
     }
 
-    // Identify squares along potential pinning paths (diagonal and linear).
-    let diagonal_pinned: BitBoard =
-        get_bishop_attacks(king_square, blockers_mask) & board.allied_presence();
-    let linnear_pinned: BitBoard =
-        get_rook_attacks(king_square, blockers_mask) & board.allied_presence();
-
-    // Simulate removing those pieces to check if the king would be attacked.
-    let diagonal_pinned_removed: BitBoard = blockers_mask & !diagonal_pinned;
-    let linear_pinned_removed: BitBoard = blockers_mask & !linnear_pinned;
-
-    // Find enemy attackers that could be pinning a piece along diagonal or linear paths.
-    let diagonal_attackers: BitBoard =
-        get_bishop_attacks(king_square, diagonal_pinned_removed) & board.enemy_queen_bishops();
-    let linear_attackers: BitBoard =
-        get_rook_attacks(king_square, linear_pinned_removed) & board.enemy_queen_rooks();
-
-    // Get squares along the diagonal pinning line.
-    let mut diagonal_pins: BitBoard = BitBoard::EMPTY;
-    for attacker in diagonal_attackers {
-        let pin: BitBoard = get_between(king_square, attacker);
-        diagonal_pins |= pin;
-    }
-
-    // Get squares along the linear (orthogonal) pinning line.
-    let mut linear_pins: BitBoard = BitBoard::EMPTY;
-    for attacker in linear_attackers {
-        let pin: BitBoard = get_between(king_square, attacker);
-        linear_pins |= pin;
-    }
+    let diagonal_pins: BitBoard = pin_lines(king_square, diagonal_sliders, occupied, allied);
+    let linear_pins: BitBoard = pin_lines(king_square, linear_sliders, occupied, allied);
 
     (diagonal_pins, linear_pins)
 }
@@ -776,8 +908,8 @@ pub fn pinners(board: &Board) -> (BitBoard, BitBoard) {
 fn check_mask<const IN_CHECK: bool>(board: &Board) -> BitBoard {
     if IN_CHECK {
         get_between(
-            unsafe { board.allied_king().to_square().unwrap_unchecked() },
-            unsafe { board.checkers.to_square().unwrap_unchecked() },
+            board.allied_king().lsb_square(),
+            board.checkers.lsb_square(),
         ) | board.checkers
     } else {
         BitBoard::FULL
