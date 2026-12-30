@@ -234,7 +234,7 @@ macro_rules! Enumerate_Moves {
 #[macro_export]
 macro_rules! legal_moves {
     ($board:expr) => {
-        $crate::gen_moves::<$crate::AllMoves>($board);
+        $crate::gen_moves::<$crate::AllMoves>($board)
     };
 }
 
@@ -255,7 +255,7 @@ macro_rules! legal_moves {
 #[macro_export]
 macro_rules! quiet_moves {
     ($board:expr) => {
-        $crate::gen_moves::<$crate::QuietMoves>($board);
+        $crate::gen_moves::<$crate::QuietMoves>($board)
     };
 }
 
@@ -276,6 +276,6 @@ macro_rules! quiet_moves {
 #[macro_export]
 macro_rules! tactical_moves {
     ($board:expr) => {
-        $crate::gen_moves::<$crate::TacticalMoves>($board);
+        $crate::gen_moves::<$crate::TacticalMoves>($board)
     };
 }
