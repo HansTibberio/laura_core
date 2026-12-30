@@ -8,9 +8,8 @@ license = "GPL-3.0"
 readme = "README.md"
 keywords = ["chess", "game"]
 categories = ["games"]
-homepage = "https://github.com/HansTibberio/laura_core"
 repository = "https://github.com/HansTibberio/laura_core"
-rust-version = "1.85.0"
+rust-version = "1.95.0"
 
 include = ["src/*", "cargo.toml", "build_dep/*", "build.rs", "README.md"]
 
