@@ -129,6 +129,26 @@ impl BitBoard {
         FULL = 0xFFFF_FFFF_FFFF_FFFF,
     }
 
+    /// Returns the [`Square`] of the least significant set bit (LSB) without checking
+    /// whether the bitboard is empty.
+    ///
+    /// This is the branch-free counterpart of [`BitBoard::to_square`] meant for hot paths
+    /// where the bitboard is known to be non-empty (e.g. the king bitboard). For an empty
+    /// bitboard the result is meaningless (but still a valid `Square`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use laura_core::*;
+    /// let bitboard = BitBoard((1 << Square::D1 as u64) | (1 << Square::E1 as u64));
+    /// assert_eq!(bitboard.lsb_square(), Square::D1);
+    /// ```
+    #[inline(always)]
+    pub const fn lsb_square(self) -> Square {
+        // SAFETY: masking with 63 keeps the value in the valid `Square` range [0, 63].
+        unsafe { transmute::<u8, Square>((self.0.trailing_zeros() as u8) & 63) }
+    }
+
     /// Converts the `BitBoard` to a [`Square`] by returning the square corresponding to
     /// the least significant set bit (LSB), or `None` if the bitboard is empty.
     ///
@@ -343,7 +363,7 @@ impl BitBoard {
 
     /// Shifts the `BitBoard` one rank forward relative to the side to move.
     ///
-    /// For [`White`], this shifts all bits one rank up (towards rank 8).  
+    /// For [`White`], this shifts all bits one rank up (towards rank 8).
     /// For [`Black`], this shifts all bits one rank down (towards rank 1).
     ///
     /// This function is commonly used to generate forward moves, such as pawn pushes,
@@ -433,7 +453,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares to the `"left"` of the current positions,
     /// from the perspective of a specific color known at compile time.
     ///
-    /// For [`White`], `"left"` refers to west (toward file A), and bits are shifted right.  
+    /// For [`White`], `"left"` refers to west (toward file A), and bits are shifted right.
     /// For [`Black`], `"left"` refers to east (toward file H), and bits are shifted left.
     ///
     /// # Examples
@@ -482,7 +502,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares to the `"right"` of the current positions,
     /// from the perspective of the given [`Color`].
     ///
-    /// From the perspective of [`White`], `"right"` means east (toward file H), and bits are shifted left.  
+    /// From the perspective of [`White`], `"right"` means east (toward file H), and bits are shifted left.
     /// From the perspective of [`Black`], `"right"` means west (toward file A), and bits are shifted right.
     ///
     /// # Examples
@@ -527,7 +547,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares to the `"right"` of the current positions,
     /// from the perspective of a specific color known at compile time.
     ///
-    /// For [`White`], `"right"` means east (toward file H), and bits are shifted left.  
+    /// For [`White`], `"right"` means east (toward file H), and bits are shifted left.
     /// For [`Black`], `"right"` means west (toward file A), and bits are shifted right.
     ///
     /// # Examples
@@ -575,7 +595,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares diagonally `"up-left"` from the current positions,
     /// from the perspective of the given [`Color`].
     ///
-    /// For [`White`], this corresponds to a shift one rank forward and one file to the left.  
+    /// For [`White`], this corresponds to a shift one rank forward and one file to the left.
     /// For [`Black`], this corresponds to a shift one rank backward and one file to the right.
     ///
     /// # Examples
@@ -622,7 +642,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares diagonally `"up-left"` from the current positions,
     /// from the perspective of a specific color known at compile time.
     ///
-    /// For [`White`], this corresponds to a shift one rank forward and one file to the left.  
+    /// For [`White`], this corresponds to a shift one rank forward and one file to the left.
     /// For [`Black`], this corresponds to a shift one rank backward and one file to the right.
     ///
     /// # Examples
@@ -670,7 +690,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares diagonally `"up-right"` from the current positions,
     /// from the perspective of the given [`Color`].
     ///
-    /// For [`White`], this corresponds to a shift one rank forward and one file to the right.  
+    /// For [`White`], this corresponds to a shift one rank forward and one file to the right.
     /// For [`Black`], this corresponds to a shift one rank backward and one file to the left.
     ///
     /// # Examples
@@ -717,7 +737,7 @@ impl BitBoard {
     /// Returns a new `BitBoard` representing the squares diagonally `"up-right"` from the current positions,
     /// from the perspective of a specific color known at compile time.
     ///
-    /// For [`White`], this corresponds to a shift one rank forward and one file to the right.  
+    /// For [`White`], this corresponds to a shift one rank forward and one file to the right.
     /// For [`Black`], this corresponds to a shift one rank backward and one file to the left.
     ///
     /// # Examples
