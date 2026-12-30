@@ -1,6 +1,6 @@
 # <div align="center"> laura_core</div>
 
-<div  align="center"> 
+<div align="center"> 
 
 [![Build][build-badge]][build-link]
 [![Crates.io Version][crates-badge]][crates-link]
@@ -67,31 +67,31 @@ To generate moves from a given position, use the gen_moves function along with o
 This example starts from the default position and generate all legal moves.
 
 ```rust 
-use laura_core::{gen_moves, Board, MoveList, AllMoves};
+use laura_core::*;
 
 let board: Board = Board::default();
-let moves: MoveList = gen_moves::<AllMoves>(&board);
+let moves: MoveList = legal_moves!(&board);
 assert_eq!(moves.len(), 20);
 ```
 
 **Example: Generating only quiet moves**
 
 ```rust 
-use laura_core::{gen_moves, Board, MoveList, QuietMoves};
+use laura_core::*;
 
 let board: Board = Board::kiwipete();
-let moves: MoveList = gen_moves::<QuietMoves>(&board);
-assert_eq!(moves.len(), 40);
+let quiets: MoveList = quiet_moves!(&board);
+assert_eq!(quiets.len(), 40);
 ```
 
 **Example: Generating only tactical moves**
 
 ```rust 
-use laura_core::{gen_moves, Board, MoveList, TacticalMoves};
+use laura_core::*;
 
 let board: Board = Board::kiwipete();
-let moves: MoveList = gen_moves::<TacticalMoves>(&board);
-assert_eq!(moves.len(), 8);
+let tacticals: MoveList = tactical_moves!(&board);
+assert_eq!(tacticals.len(), 8);
 ```
 
 ### **Execute moves**
