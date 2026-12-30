@@ -34,6 +34,7 @@ include!(concat!(env!("OUT_DIR"), "/pext_data.rs"));
 ///
 /// ## Safety:
 /// This function uses a raw FFI call to access the `x86_64::_pext_u64` intrinsic, which is platform-specific and unsafe.
+#[inline(always)]
 fn pext(a: u64, mask: u64) -> u64 {
     unsafe { core::arch::x86_64::_pext_u64(a, mask) }
 }
