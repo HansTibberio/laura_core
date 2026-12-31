@@ -322,7 +322,7 @@ impl Board {
     /// as it calls `unwrap()` on an `Option`.
     #[inline(always)]
     pub fn remove_piece(&mut self, square: Square) {
-        let piece: Piece = unsafe { self.piece_on(square).unwrap_unchecked() };
+        let piece: Piece = self.piece_on(square).unwrap();
         let index: usize = piece.piece_index();
         let color: usize = piece.color() as usize;
 
