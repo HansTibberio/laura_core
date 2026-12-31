@@ -44,6 +44,8 @@ This project follows [Keep a Changelog][changelog-link] and adheres to [Semantic
 
 ### Fixed
 
+- The Zobrist hash now includes the en passant square only when a pawn of the side to move attacks it. Transpositions such
+  as `e2e4 e7e5 g1f3` and `g1f3 e7e5 e2e4` now have the same key. Hashes stored by previous versions may not match.
 - `Board::from_str()` now returns `BoardParseError::InvalidBoardLayout` if the board does not have exactly 8 ranks.
   Extra ranks used to wrap around and corrupt the board.
 - Removed the trailing semicolon from the expansion of `legal_moves!`, `quiet_moves!` and `tactical_moves!`, so they
