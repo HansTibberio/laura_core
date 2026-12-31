@@ -189,9 +189,9 @@ where
     let castle_possible: bool = M::QUIETS
         && board.checkers.is_empty()
         && ((board.castling.has_kingside(board.side)
-        && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
-        || (board.castling.has_queenside(board.side)
-        && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
+            && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+            || (board.castling.has_queenside(board.side)
+                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
 
     // The threat map is only needed when the king has somewhere to go.
     let threats: BitBoard = if !king_targets.is_empty() || castle_possible {
@@ -284,9 +284,9 @@ pub(crate) fn count_legal_moves_for<const SIDE: usize>(board: &Board) -> usize {
     let occupied: BitBoard = board.combined_bitboard();
     let castle_possible: bool = board.checkers.is_empty()
         && ((board.castling.has_kingside(board.side)
-        && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
-        || (board.castling.has_queenside(board.side)
-        && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
+            && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+            || (board.castling.has_queenside(board.side)
+                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
     let need_threats: bool = !king_targets.is_empty() || castle_possible;
 
     let checkers: u64 = board.checkers.0;
@@ -552,7 +552,7 @@ pub(crate) fn count_child_moves_for<const SIDE: usize>(board: &mut Board) -> usi
             let castle_possible: bool = (board.castling.has_kingside(board.side)
                 && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
                 || (board.castling.has_queenside(board.side)
-                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty());
+                    && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty());
             if castle_possible {
                 enumerate_castling_moves(board, threats, &mut counter);
             }
@@ -914,7 +914,7 @@ where
                 !(get_bishop_rays(king_square) & board.enemy_queen_bishops()).is_empty();
             if king_ray
                 && !(get_bishop_attacks(king_square, blockers) & board.enemy_queen_bishops())
-                .is_empty()
+                    .is_empty()
             {
                 continue;
             }
