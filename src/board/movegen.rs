@@ -1,7 +1,7 @@
 /*
     Laura-Core: a fast and efficient move generator for chess engines.
 
-    Copyright (C) 2024-2025 HansTibberio <hanstiberio@proton.me>
+    Copyright (C) 2024-2026 HansTibberio <hanstiberio@proton.me>
 
     Laura-Core is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -17,8 +17,11 @@
     along with Laura-Core. If not, see <https://www.gnu.org/licenses/>.
 */
 
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 use crate::generate::king::KING_ATTACKS;
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 use crate::generate::knight::KNIGHT_ATTACKS;
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 use crate::generate::rays::{BISHOP_RAYS, ROOK_RAYS};
 use crate::get_king_attacks;
 use crate::get_knight_attacks;
@@ -160,7 +163,10 @@ where
 /// `SIDE` must match `board.side`; this is promised to the optimizer so that it can
 /// constant-fold every `board.side` access in the inlined move generation code.
 #[inline(always)]
-fn enumerate_legal_moves_for<const SIDE: usize, M, F>(board: &Board, mut handler: F) -> bool
+pub(crate) fn enumerate_legal_moves_for<const SIDE: usize, M, F>(
+    board: &Board,
+    mut handler: F,
+) -> bool
 where
     M: MoveFilter,
     F: FnMut(Move) -> bool,
@@ -175,9 +181,9 @@ where
     let castle_possible: bool = M::QUIETS
         && board.checkers.is_empty()
         && ((board.castling.has_kingside(board.side)
-            && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
-            || (board.castling.has_queenside(board.side)
-                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
+        && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+        || (board.castling.has_queenside(board.side)
+        && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
 
     // The threat map is only needed when the king has somewhere to go.
     let threats: BitBoard = if !king_targets.is_empty() || castle_possible {
@@ -217,8 +223,344 @@ where
     true
 }
 
+/// Counts the legal moves of the given board, as `gen_moves::<AllMoves>(board).len()`
+/// would, without materializing them.
+///
+/// This is the operation performed on every leaf of a perft search ("bulk counting").
+/// On CPUs with AVX-512 the moves of all non-pinned knights and sliders are counted
+/// at once: one register lane per knight jump or ray direction, with no per-piece
+/// attack lookups. In a given direction the rays of different pieces never share a
+/// destination (a ray stops at the first occupied square), so the population count of
+/// each lane is exact. Elsewhere this falls back to counting the enumerated moves.
+///
+/// # Example
+/// ```
+/// # use laura_core::*;
+/// let board = Board::kiwipete();
+/// assert_eq!(count_legal_moves(&board), gen_moves::<AllMoves>(&board).len());
+/// ```
+#[inline]
+pub fn count_legal_moves(board: &Board) -> usize {
+    match board.side {
+        Color::White => count_legal_moves_for::<{ Color::White as usize }>(board),
+        Color::Black => count_legal_moves_for::<{ Color::Black as usize }>(board),
+    }
+}
+
+/// Fallback of [`count_legal_moves`]: counts the enumerated moves.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
+#[inline(always)]
+pub(crate) fn count_legal_moves_for<const SIDE: usize>(board: &Board) -> usize {
+    let mut count: usize = 0;
+    enumerate_legal_moves_for::<SIDE, AllMoves, _>(board, |_| {
+        count += 1;
+        true
+    });
+    count
+}
+
+/// AVX-512 body of [`count_legal_moves`]. `SIDE` must match `board.side`.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[inline(always)]
+pub(crate) fn count_legal_moves_for<const SIDE: usize>(board: &Board) -> usize {
+    use crate::simd;
+
+    // SAFETY: only called from `count_legal_moves` after matching on `board.side`.
+    unsafe { core::hint::assert_unchecked(board.side as usize == SIDE) };
+
+    type M = AllMoves;
+
+    let king_square: Square = board.allied_king().lsb_square();
+    let king_targets: BitBoard = get_king_attacks(king_square) & !board.allied_presence();
+    let side: usize = board.side as usize;
+    let occupied: BitBoard = board.combined_bitboard();
+    let castle_possible: bool = board.checkers.is_empty()
+        && ((board.castling.has_kingside(board.side)
+        && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+        || (board.castling.has_queenside(board.side)
+        && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty()));
+    let need_threats: bool = !king_targets.is_empty() || castle_possible;
+
+    let checkers: u64 = board.checkers.0;
+    let in_check: bool = checkers != 0;
+    if checkers & checkers.wrapping_sub(1) != 0 {
+        // Double check: only the king can move.
+        let threats: BitBoard = threatened_squares(board, king_square, false);
+        return (king_targets & !threats).count_bits() as usize;
+    }
+
+    let (diagonal_pins, linear_pins) = pinners(board);
+    let pins: BitBoard = diagonal_pins | linear_pins;
+
+    // Moves handled by the scalar generators (pawns, pinned sliders, castling).
+    let mut count: usize = 0;
+    let mut counter = |_: Move| -> bool {
+        count += 1;
+        true
+    };
+
+    let bishops: BitBoard = board.allied_bishops() | board.allied_queens();
+    let rooks: BitBoard = board.allied_rooks() | board.allied_queens();
+
+    let targets: BitBoard = if in_check {
+        enumerate_pawn_moves::<true, M, _>(
+            board,
+            board.allied_pawns(),
+            diagonal_pins,
+            linear_pins,
+            &mut counter,
+        );
+        if !pins.is_empty() {
+            enumerate_bishop_moves::<true, M, _>(
+                board,
+                bishops & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_rook_moves::<true, M, _>(
+                board,
+                rooks & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+        }
+        !board.allied_presence() & check_mask::<true>(board)
+    } else {
+        if pins.is_empty() {
+            enumerate_pawn_moves::<false, M, _>(
+                board,
+                board.allied_pawns(),
+                BitBoard::EMPTY,
+                BitBoard::EMPTY,
+                &mut counter,
+            );
+        } else {
+            enumerate_pawn_moves::<false, M, _>(
+                board,
+                board.allied_pawns(),
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_bishop_moves::<false, M, _>(
+                board,
+                bishops & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_rook_moves::<false, M, _>(
+                board,
+                rooks & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+        }
+        !board.allied_presence()
+    };
+
+    // Non-pinned knights and sliders: one lane per knight jump / ray direction. When not
+    // in check, the enemy attack map shares the same fill (the king needs no special
+    // treatment as no enemy ray reaches it).
+    let free: BitBoard = !pins;
+    let (threats, simd_moves): (BitBoard, u64) = if need_threats && !in_check {
+        let (threats, moves) = simd::attack_map_and_count(
+            board.enemy_queen_rooks().0,
+            board.enemy_queen_bishops().0,
+            board.enemy_knights().0,
+            (rooks & free).0,
+            (bishops & free).0,
+            (board.allied_knights() & free).0,
+            !occupied.0,
+            targets.0,
+        );
+        let pawns: BitBoard = board.enemy_pawns();
+        let them = !board.side;
+        let threats: BitBoard = BitBoard(threats)
+            | pawns.up_left(them)
+            | pawns.up_right(them)
+            | get_king_attacks(board.enemy_king().lsb_square());
+        (threats, moves)
+    } else {
+        let threats: BitBoard = if need_threats {
+            threatened_squares(board, king_square, false)
+        } else {
+            BitBoard::EMPTY
+        };
+        let moves: u64 = simd::count_moves(
+            (rooks & free).0,
+            (bishops & free).0,
+            (board.allied_knights() & free).0,
+            !occupied.0,
+            targets.0,
+        );
+        (threats, moves)
+    };
+
+    if castle_possible {
+        enumerate_castling_moves(board, threats, &mut counter);
+    }
+
+    count + simd_moves as usize + (king_targets & !threats).count_bits() as usize
+}
+
+/// Counts the legal moves of a board whose `checkers` field has not been computed yet,
+/// and fills it in. Used for the children built by [`perft`](crate::perft).
+///
+/// The enemy attack map is computed in the same AVX-512 pass as the move count; a king
+/// on that map is in check, and only then are the checking sliders located with
+/// lookups. This replaces the per-move checkers computation of a full `make_move`.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[inline(always)]
+pub(crate) fn count_child_moves_for<const SIDE: usize>(board: &mut Board) -> usize {
+    use crate::simd;
+
+    // SAFETY: only called for children whose side to move is `SIDE`.
+    unsafe { core::hint::assert_unchecked(board.side as usize == SIDE) };
+
+    type M = AllMoves;
+
+    let them = !board.side;
+    let king_square: Square = board.allied_king().lsb_square();
+    let king_targets: BitBoard = get_king_attacks(king_square) & !board.allied_presence();
+    let side: usize = board.side as usize;
+    let occupied: BitBoard = board.combined_bitboard();
+
+    let (diagonal_pins, linear_pins) = pinners(board);
+    let pins: BitBoard = diagonal_pins | linear_pins;
+    let free: BitBoard = !pins;
+
+    let bishops: BitBoard = board.allied_bishops() | board.allied_queens();
+    let rooks: BitBoard = board.allied_rooks() | board.allied_queens();
+
+    // Enemy attack map (no king transparency) and the rays of our free sliders.
+    let (enemy_attacks, own_rays) = simd::attacks_and_rays(
+        board.enemy_queen_rooks().0,
+        board.enemy_queen_bishops().0,
+        board.enemy_knights().0,
+        (rooks & free).0,
+        (bishops & free).0,
+        !occupied.0,
+    );
+
+    // Checkers: leapers by lookup; sliders only when the king is on the attack map.
+    let mut checkers: BitBoard = (board.enemy_knights() & get_knight_attacks(king_square))
+        | (board.enemy_pawns() & get_pawn_attacks(board.side, king_square));
+    if simd::hits(enemy_attacks, board.allied_king().0) {
+        checkers |= (board.enemy_queen_bishops() & get_bishop_attacks(king_square, occupied))
+            | (board.enemy_queen_rooks() & get_rook_attacks(king_square, occupied));
+    }
+    board.checkers = checkers;
+    let board: &Board = board;
+
+    let in_check: bool = !checkers.is_empty();
+    let pawn_threats: BitBoard = board.enemy_pawns().up_left(them)
+        | board.enemy_pawns().up_right(them)
+        | get_king_attacks(board.enemy_king().lsb_square());
+
+    if checkers.0 & checkers.0.wrapping_sub(1) != 0 {
+        // Double check: only the king can move.
+        let threats: BitBoard = threatened_squares(board, king_square, false);
+        return (king_targets & !threats).count_bits() as usize;
+    }
+
+    let mut count: usize = 0;
+    let mut counter = |_: Move| -> bool {
+        count += 1;
+        true
+    };
+
+    let (targets, threats): (BitBoard, BitBoard) = if in_check {
+        enumerate_pawn_moves::<true, M, _>(
+            board,
+            board.allied_pawns(),
+            diagonal_pins,
+            linear_pins,
+            &mut counter,
+        );
+        if !pins.is_empty() {
+            enumerate_bishop_moves::<true, M, _>(
+                board,
+                bishops & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_rook_moves::<true, M, _>(
+                board,
+                rooks & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+        }
+        // In check the king must not hide behind itself: recompute with it transparent.
+        let threats: BitBoard = if king_targets.is_empty() {
+            BitBoard::EMPTY
+        } else {
+            threatened_squares(board, king_square, false)
+        };
+        (
+            !board.allied_presence() & check_mask::<true>(board),
+            threats,
+        )
+    } else {
+        if pins.is_empty() {
+            enumerate_pawn_moves::<false, M, _>(
+                board,
+                board.allied_pawns(),
+                BitBoard::EMPTY,
+                BitBoard::EMPTY,
+                &mut counter,
+            );
+        } else {
+            enumerate_pawn_moves::<false, M, _>(
+                board,
+                board.allied_pawns(),
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_bishop_moves::<false, M, _>(
+                board,
+                bishops & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+            enumerate_rook_moves::<false, M, _>(
+                board,
+                rooks & pins,
+                diagonal_pins,
+                linear_pins,
+                &mut counter,
+            );
+        }
+        let threats: BitBoard = BitBoard(simd::reduce(enemy_attacks)) | pawn_threats;
+        if board.castling.has_kingside(board.side) || board.castling.has_queenside(board.side) {
+            let castle_possible: bool = (board.castling.has_kingside(board.side)
+                && (occupied & PRESENCE[KING_SIDE][side]).is_empty())
+                || (board.castling.has_queenside(board.side)
+                && (occupied & PRESENCE[QUEEN_SIDE][side]).is_empty());
+            if castle_possible {
+                enumerate_castling_moves(board, threats, &mut counter);
+            }
+        }
+        (!board.allied_presence(), threats)
+    };
+
+    let simd_moves: u64 =
+        simd::count_rays_and_knights(own_rays, (board.allied_knights() & free).0, targets.0);
+
+    count + simd_moves as usize + (king_targets & !threats).count_bits() as usize
+}
+
 /// Builds, for every king square, the union of the empty-board `rays` of every square
 /// adjacent to the king. Any slider able to attack a king destination must lie on it.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const fn neighbourhood_reach(
     rays: &[BitBoard; Square::NUM_SQUARES],
 ) -> [BitBoard; Square::NUM_SQUARES] {
@@ -238,28 +580,34 @@ const fn neighbourhood_reach(
 }
 
 /// Union of the bishop rays of all squares adjacent to each king square.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const BISHOP_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&BISHOP_RAYS);
 
 /// Union of the rook rays of all squares adjacent to each king square.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const ROOK_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&ROOK_RAYS);
 
 /// Union of the knight attacks of all squares adjacent to each king square: the only
 /// squares from which an enemy knight can attack a king destination.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const KNIGHT_REACH: [BitBoard; Square::NUM_SQUARES] = neighbourhood_reach(&KNIGHT_ATTACKS);
 
 /// Squares from which a knight attacks one of the castling squares, per side.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const CASTLE_KNIGHT_REACH: [BitBoard; 2] = [
     BitBoard(KNIGHT_ATTACKS[Square::C1 as usize].0 | KNIGHT_ATTACKS[Square::G1 as usize].0),
     BitBoard(KNIGHT_ATTACKS[Square::C8 as usize].0 | KNIGHT_ATTACKS[Square::G8 as usize].0),
 ];
 
 /// Union of the bishop rays of the castling squares, per side.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const CASTLE_BISHOP_REACH: [BitBoard; 2] = [
     BitBoard(BISHOP_RAYS[Square::C1 as usize].0 | BISHOP_RAYS[Square::G1 as usize].0),
     BitBoard(BISHOP_RAYS[Square::C8 as usize].0 | BISHOP_RAYS[Square::G8 as usize].0),
 ];
 
 /// Union of the rook rays of the castling squares, per side.
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 const CASTLE_ROOK_REACH: [BitBoard; 2] = [
     BitBoard(ROOK_RAYS[Square::C1 as usize].0 | ROOK_RAYS[Square::G1 as usize].0),
     BitBoard(ROOK_RAYS[Square::C8 as usize].0 | ROOK_RAYS[Square::G8 as usize].0),
@@ -272,6 +620,30 @@ const CASTLE_ROOK_REACH: [BitBoard; 2] = [
 /// Only sliders lying on a ray that crosses the king's neighbourhood (precomputed per
 /// king square) pay for a magic lookup; the result is only meaningful for the squares
 /// adjacent to the king and, when `castle` is set, for the castling path.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[inline(always)]
+fn threatened_squares(board: &Board, _king: Square, _castle: bool) -> BitBoard {
+    use crate::simd;
+
+    let them = !board.side;
+    let empty: u64 = !(board.combined_bitboard().0 ^ board.allied_king().0);
+
+    // All enemy slider and knight attacks, eight directions / jumps at a time.
+    let attacks: u64 = simd::attack_map(
+        board.enemy_queen_rooks().0,
+        board.enemy_queen_bishops().0,
+        board.enemy_knights().0,
+        empty,
+    );
+
+    let pawns: BitBoard = board.enemy_pawns();
+    BitBoard(attacks)
+        | pawns.up_left(them)
+        | pawns.up_right(them)
+        | get_king_attacks(board.enemy_king().lsb_square())
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 #[inline(always)]
 fn threatened_squares(board: &Board, king: Square, castle: bool) -> BitBoard {
     let them = !board.side;
@@ -534,7 +906,7 @@ where
                 !(get_bishop_rays(king_square) & board.enemy_queen_bishops()).is_empty();
             if king_ray
                 && !(get_bishop_attacks(king_square, blockers) & board.enemy_queen_bishops())
-                    .is_empty()
+                .is_empty()
             {
                 continue;
             }
