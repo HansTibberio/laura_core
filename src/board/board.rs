@@ -215,6 +215,18 @@ impl FromStr for Board {
             return Err(BoardParseError::FullmoveMustBePositive);
         }
 
+        // `checkers` and the move generator rely on both kings being present.
+        for color in [Color::White, Color::Black] {
+            let kings: BitBoard = if color == board.side {
+                board.allied_king()
+            } else {
+                board.enemy_king()
+            };
+            if kings.count_bits() != 1 {
+                return Err(BoardParseError::InvalidKingCount(color));
+            }
+        }
+
         board.checkers = board.checkers();
 
         Ok(board)

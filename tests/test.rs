@@ -310,3 +310,28 @@ fn test_board_default() {
     assert_eq!(board.enpassant_square, None);
     assert_eq!(board.zobrist(), Zobrist(0xc18ae40f70a32d9b));
 }
+
+#[test]
+fn test_fen_requires_one_king_per_side() {
+    let cases: [(&str, Color); 6] = [
+        ("8/8/8/8/8/8/8/8 w - - 0 1", Color::White),
+        ("4k3/8/8/8/8/8/8/8 w - - 0 1", Color::White),
+        ("4k3/8/8/8/8/8/8/8 b - - 0 1", Color::White),
+        ("8/8/8/8/8/8/8/4K3 w - - 0 1", Color::Black),
+        ("4k3/8/8/8/8/8/8/K3K3 w - - 0 1", Color::White),
+        ("k3k3/8/8/8/8/8/8/4K3 b - - 0 1", Color::Black),
+    ];
+    for (fen, color) in cases {
+        assert_eq!(
+            Board::from_str(fen),
+            Err(BoardParseError::InvalidKingCount(color)),
+            "{fen}"
+        );
+    }
+
+    assert!(Board::from_str("4k3/8/8/8/8/8/8/4K3 b - - 0 1").is_ok());
+    assert_eq!(
+        BoardParseError::InvalidKingCount(Color::White).to_string(),
+        "White must have exactly one king"
+    );
+}

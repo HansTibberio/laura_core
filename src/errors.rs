@@ -19,6 +19,8 @@
 
 use core::fmt;
 
+use crate::Color;
+
 /// Errors that can occur while parsing castling rights from a FEN string.
 ///
 /// This error type is returned when converting a string slice into
@@ -86,6 +88,9 @@ pub enum BoardParseError {
     /// An invalid piece character was found in the board layout.
     InvalidPiece(PieceParseError),
 
+    /// The given side does not have exactly one king.
+    InvalidKingCount(Color),
+
     /// The side-to-move field is invalid (expected `'w'` or `'b'`).
     InvalidSideToMove,
 
@@ -134,6 +139,14 @@ impl fmt::Display for BoardParseError {
 
             BoardParseError::InvalidPiece(err) => {
                 write!(f, "{}", err)
+            }
+
+            BoardParseError::InvalidKingCount(color) => {
+                let side: &str = match color {
+                    Color::White => "White",
+                    Color::Black => "Black",
+                };
+                write!(f, "{} must have exactly one king", side)
             }
 
             BoardParseError::InvalidSideToMove => {
