@@ -33,12 +33,15 @@ mod moves;
 mod piece;
 mod rank;
 mod san;
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+mod simd;
 mod square;
 mod zobrist;
 
 pub use bitboard::*;
 pub use board::board::*;
 pub use board::movegen::*;
+pub use board::perft::*;
 pub use castle_rights::*;
 pub use color::*;
 pub use errors::*;

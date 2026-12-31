@@ -24,6 +24,7 @@ pub mod board;
 pub mod lookups;
 pub mod movegen;
 pub mod movemaker;
+pub mod perft;
 
 const MAX_FEN_LENGTH: usize = 128;
 
