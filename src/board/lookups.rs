@@ -102,6 +102,10 @@ impl Board {
 
     /// Returns a [`BitBoard`] representing all enemy pieces that are directly checking the allied king.
     /// Uses the current combined board state to evaluate potential checks.
+    ///
+    /// # Preconditions
+    /// The side to move must have a king on the board. For performance this is not checked:
+    /// without a king the behavior is undefined.
     #[inline(always)]
     pub fn checkers(&self) -> BitBoard {
         let king: Square = unsafe { self.allied_king().to_square().unwrap_unchecked() };

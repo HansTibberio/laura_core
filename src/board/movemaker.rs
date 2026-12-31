@@ -40,6 +40,12 @@ impl Board {
     ///
     /// # Panics
     /// The function will panic if the source and destination squares of the move are the same.
+    ///
+    /// # Preconditions
+    /// The move must be legal in this position, as produced by the move generator. For
+    /// performance this is not checked: if the source square is empty, or the move is a
+    /// capture and there is no piece to capture, the behavior is undefined. To apply
+    /// untrusted input, use [`Board::make_uci_move`] instead.
     #[inline]
     pub fn make_move(&self, mv: Move) -> Board {
         // Dispatch once on the side to move so that every color-dependent operation
