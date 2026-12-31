@@ -1,7 +1,7 @@
 /*
     Laura-Core: a fast and efficient move generator for chess engines.
 
-    Copyright (C) 2024-2025 HansTibberio <hanstiberio@proton.me>
+    Copyright (C) 2024-2026 HansTibberio <hanstiberio@proton.me>
 
     Laura-Core is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -75,6 +75,9 @@ impl Board {
         let mut board: Board = *self;
         let mut hash: u64 = self.zobrist.0;
 
+        // The side bitboards are kept in registers and written once at the end.
+        let mut sides: [u64; 2] = [self.sides_bitboard[0].0, self.sides_bitboard[1].0];
+
         // Toggles `piece` of color `$color` on `square`: bitboards, piece map and hash.
         //
         // The piece type index is derived from the statically known color, which is
@@ -89,7 +92,7 @@ impl Board {
                 let mask: u64 = square.to_bitboard().0;
                 let index: usize = piece.to_index().wrapping_sub(color * Piece::COUNT);
                 board.pieces_bitboard[index].0 ^= mask;
-                board.sides_bitboard[color].0 ^= mask;
+                sides[color] ^= mask;
                 board.piece_map[square.to_index()] = $map;
                 hash ^= piece_square_key(piece, square);
             }};
@@ -162,18 +165,17 @@ impl Board {
         // discovered (the source square, an en passant victim or a castling rook). When
         // none of the touched squares lie on the enemy king's rays, only leapers need to
         // be tested.
-        let ours: u64 = board.sides_bitboard[us as usize].0;
-        let occupied: u64 = ours | board.sides_bitboard[them as usize].0;
+        board.sides_bitboard = [BitBoard(sides[0]), BitBoard(sides[1])];
+        let ours: u64 = sides[us as usize];
+        let occupied: u64 = sides[0] | sides[1];
         macro_rules! pieces {
             ($piece_type:ident) => {
                 board.pieces_bitboard[PieceType::$piece_type as usize].0 & ours
             };
         }
-        let king: Square = BitBoard(
-            board.pieces_bitboard[PieceType::King as usize].0
-                & board.sides_bitboard[them as usize].0,
-        )
-        .lsb_square();
+        let king: Square =
+            BitBoard(board.pieces_bitboard[PieceType::King as usize].0 & sides[them as usize])
+                .lsb_square();
 
         let touched: u64 = if matches!(
             move_type,
@@ -259,4 +261,56 @@ impl Board {
     pub fn to_san(&self, mv: Move) -> SanBuffered {
         to_san(mv, self)
     }
+}
+
+/// Computes the checkers of the side to move (`them`) right after the opponent played a
+/// move from `src` to `dest`, given the mover's new `[pawns, knights, bishops, rooks,
+/// queens]`, the occupancy and the bitboard of the king that may be in check (`king`).
+///
+/// The side that just moved could not have been giving check before the move, so any
+/// slider check must be either direct (the piece landed on a king ray) or discovered
+/// (the source square, an en passant victim or a castling rook). When none of the
+/// touched squares lie on the king's rays, only leapers need to be tested.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "avx512f"),
+    allow(dead_code)
+)]
+pub(crate) fn checkers_after_move(
+    [pawns, knights, bishops, rooks, queens]: [u64; 5],
+    occupied: u64,
+    king: u64,
+    them: Color,
+    src: Square,
+    dest: Square,
+    move_type: MoveType,
+) -> u64 {
+    let king: Square = BitBoard(king).lsb_square();
+
+    let touched: u64 = if matches!(
+        move_type,
+        MoveType::EnPassant | MoveType::KingCastle | MoveType::QueenCastle
+    ) {
+        u64::MAX
+    } else {
+        src.to_bitboard().0 | dest.to_bitboard().0
+    };
+
+    let mut checkers: u64 =
+        (knights & get_knight_attacks(king).0) | (pawns & get_pawn_attacks(them, king).0);
+
+    let bishop_rays: u64 = get_bishop_rays(king).0;
+    let rook_rays: u64 = get_rook_rays(king).0;
+    if (bishop_rays | rook_rays) & touched != 0 {
+        let diagonal: u64 = (bishops | queens) & bishop_rays;
+        if diagonal != 0 {
+            checkers |= diagonal & get_bishop_attacks(king, BitBoard(occupied)).0;
+        }
+        let linear: u64 = (rooks | queens) & rook_rays;
+        if linear != 0 {
+            checkers |= linear & get_rook_attacks(king, BitBoard(occupied)).0;
+        }
+    }
+    checkers
 }
