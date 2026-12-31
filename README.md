@@ -8,7 +8,7 @@
 
 </div>
 
-**laura_core** a fast and efficient move generator for chess engines.
+**laura_core** is a fast and efficient move generator for chess engines.
 
 ## Features
 - **Bitboards** for efficient board representation.  
@@ -20,13 +20,14 @@
 - **Move execution** to update the board state dynamically.  
 - **Null move support** for search optimizations like null move pruning.  
 - **UCI move execution**: Apply moves directly from a UCI-compliant string.
+- **SAN support**: Convert moves to Standard Algebraic Notation with `Board::to_san`.
 - **Fully `#![no_std]` compatible**
 
 ## Compilation Recommendations
 
 If your processor supports **BMI2** (e.g., **Intel Haswell** (2013+) or **AMD Zen 3** (Nov 2020+)), it is recommended to compile with `RUSTFLAGS="-C target-cpu=native"` and enable the `bmi2` feature for better performance.
  
-**Laura-Core** provides a feature called **`bmi2`**, which enables the use of the **`pext`** instruction for more efficient bit manipulation.
+**Laura-Core** provides a feature called **`bmi2`**, which enables the use of the **`pext`** instruction for more efficient bit manipulation. This feature does not compile on its own: BMI2 must also be enabled for the compiler, either with `-C target-cpu=native` on a supported processor or with `-C target-feature=+bmi2`.
 
 For older processors **without** BMI2 support, only `RUSTFLAGS="-C target-cpu=native"` should be used, as the `bmi2` feature will not work on unsupported hardware.
 
@@ -38,7 +39,7 @@ For older processors **without** BMI2 support, only `RUSTFLAGS="-C target-cpu=na
 use laura_core::Board;
 
 let board: Board = Board::default();
-assert_eq!(board.to_fen(), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+assert_eq!(board.to_fen(), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
 ```
 
 ### **Initialize a board from a FEN string**
@@ -56,15 +57,17 @@ assert_eq!(board, Board::kiwipete());
 
 ### **Generate all legal moves**
 
-To generate moves from a given position, use the gen_moves function along with one of the filtering move types
+To generate moves from a given position, use the `gen_moves` function along with one of the filtering move types, or the equivalent macro:
 
-- `AllMoves`: Generates all legal moves.
-- `QuietMoves`: Generates only quiet moves (non-capturing moves).
-- `TacticalMoves`: Generates tactical moves (captures and queen promotions).
+- `AllMoves` (`legal_moves!`): Generates all legal moves.
+- `QuietMoves` (`quiet_moves!`): Generates non-capturing moves, except queen promotions, plus all underpromotions (including those that capture).
+- `TacticalMoves` (`tactical_moves!`): Generates captures, except capturing underpromotions, plus all queen promotions.
+
+For example, `legal_moves!(&board)` is shorthand for `gen_moves::<AllMoves>(&board)`.
 
 **Example: Generating all legal moves**
 
-This example starts from the default position and generate all legal moves.
+This example starts from the default position and generates all legal moves.
 
 ```rust 
 use laura_core::*;
