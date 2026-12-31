@@ -9,6 +9,38 @@ This project follows [Keep a Changelog][changelog-link] and adheres to [Semantic
 
 ---
 
+## [0.6.0] - 2026-12-30
+
+### Added
+
+- Added `perft()` to the public API, with bulk counting at the leaves and lightweight child updates at depth 2.
+- Added `count_legal_moves()` to count the legal moves of a position without building a `MoveList`.
+- Added **AVX-512** kernels (Kogge-Stone fills) for move counting and attack maps. They are enabled automatically
+  when compiling for a target with `avx512f`, e.g. with `-C target-cpu=native` on a supported processor.
+- Added `BitBoard::lsb_square()`, a branch-free alternative to `to_square()` for bitboards known to be non-empty.
+- Made `pinners()` public.
+
+### Changed
+
+- Reworked the legal move generator for better performance: it is now specialized by side to move and has a dedicated
+  path for positions without pinned pieces.
+- Optimized `Board::make_move()` with side specialization and a cheaper computation of checkers.
+- `Board::piece_on()` is now a `const fn`.
+- `Board::make_move()` and `Board::checkers()` now use unchecked unwraps. Calling them with an invalid move or a board
+  without a king, respectively, is now **undefined behavior** instead of a panic. Their preconditions are documented.
+- Raised the **MSRV to 1.95.0**.
+- The `perft` example now uses the library `perft()`.
+- Clarified in the documentation that `QuietMoves` / `quiet_moves!` include all underpromotions, even capturing ones,
+  and that `TacticalMoves` / `tactical_moves!` exclude them.
+- Updated the README with revised examples, SAN support and new benchmark results.
+
+### Fixed
+
+- Removed the trailing semicolon from the expansion of `legal_moves!`, `quiet_moves!` and `tactical_moves!`, so they
+  can be used cleanly as expressions.
+
+---
+
 ## [0.5.0] - 2026-02-08
 
 ### Added
