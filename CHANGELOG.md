@@ -19,6 +19,11 @@ This project follows [Keep a Changelog][changelog-link] and adheres to [Semantic
   when compiling for a target with `avx512f`, e.g. with `-C target-cpu=native` on a supported processor.
 - Added `BitBoard::lsb_square()`, a branch-free alternative to `to_square()` for bitboards known to be non-empty.
 - Made `pinners()` public.
+- Added `BoardParseError::InvalidKingCount`, which reports the side that does not have exactly one king.
+- Added `BoardParseError::InvalidEnPassantTarget`, returned when the en passant square does not match the position.
+- Added `BoardParseError::InconsistentCastlingRights`, which reports the side that has a castling right without its king
+  and rook on their initial squares.
+- Added `BoardParseError::OpponentInCheck`, returned when the side not to move is in check.
 
 ### Changed
 
@@ -28,6 +33,9 @@ This project follows [Keep a Changelog][changelog-link] and adheres to [Semantic
 - `Board::piece_on()` is now a `const fn`.
 - `Board::make_move()` and `Board::checkers()` now use unchecked unwraps. Calling them with an invalid move or a board
   without a king, respectively, is now **undefined behavior** instead of a panic. Their preconditions are documented.
+- `Board::from_str()` now rejects positions where either side does not have exactly one king, the en passant square is
+  not empty with the enemy pawn that just skipped it in front, the castling rights do not match the kings and rooks, or
+  the side not to move is in check. Exhaustive matches on `BoardParseError` must handle the new variants.
 - Raised the **MSRV to 1.95.0**.
 - The `perft` example now uses the library `perft()`.
 - Clarified in the documentation that `QuietMoves` / `quiet_moves!` include all underpromotions, even capturing ones,
@@ -36,6 +44,8 @@ This project follows [Keep a Changelog][changelog-link] and adheres to [Semantic
 
 ### Fixed
 
+- `Board::from_str()` now returns `BoardParseError::InvalidBoardLayout` if the board does not have exactly 8 ranks.
+  Extra ranks used to wrap around and corrupt the board.
 - Removed the trailing semicolon from the expansion of `legal_moves!`, `quiet_moves!` and `tactical_moves!`, so they
   can be used cleanly as expressions.
 
