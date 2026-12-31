@@ -1,7 +1,7 @@
 /*
     Laura-Core: a fast and efficient move generator for chess engines.
 
-    Copyright (C) 2024-2025 HansTibberio <hanstiberio@proton.me>
+    Copyright (C) 2024-2026 HansTibberio <hanstiberio@proton.me>
 
     Laura-Core is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -121,12 +121,9 @@ pub fn perft<const DIV: bool>(board: &Board, depth: usize) -> usize {
 pub fn inner_perft<const DIV: bool>(board: &Board, depth: usize) -> usize {
     let mut total: usize = 0;
 
-    if !DIV && depth <= 1 {
-        enumerate_legal_moves::<AllMoves, _>(board, |_| -> bool {
-            total += 1;
-            true
-        });
-        return total;
+    if !DIV {
+        // Library perft: bulk counting at the leaves and light child updates at depth 2.
+        return laura_core::perft(board, depth) as usize;
     }
 
     enumerate_legal_moves::<AllMoves, _>(board, |mv: Move| -> bool {
