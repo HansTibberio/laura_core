@@ -440,3 +440,74 @@ fn test_fen_requires_eight_ranks() {
         );
     }
 }
+
+#[test]
+fn test_zobrist_transposition_after_double_push() {
+    let play = |moves: &[&str]| -> Board {
+        moves.iter().fold(Board::default(), |board, mv| {
+            board.make_uci_move(mv).unwrap()
+        })
+    };
+
+    let a: Board = play(&["e2e4", "e7e5", "g1f3"]);
+    let b: Board = play(&["g1f3", "e7e5", "e2e4"]);
+    assert_eq!(a.zobrist(), b.zobrist());
+
+    // The en passant square itself is still reported
+    assert_eq!(b.enpassant_square, Some(Square::E3));
+}
+
+#[test]
+fn test_zobrist_includes_capturable_en_passant() {
+    let hash = |fen: &str| -> Zobrist { Board::from_str(fen).unwrap().zobrist() };
+
+    // A pawn can capture: the positions are different
+    assert_ne!(
+        hash("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"),
+        hash("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1")
+    );
+    assert_ne!(
+        hash("4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1"),
+        hash("4k3/8/8/8/3Pp3/8/8/4K3 b - - 0 1")
+    );
+    // No pawn can capture, including across the edge of the board
+    assert_eq!(
+        hash("4k3/8/8/p6P/8/8/8/4K3 w - a6 0 1"),
+        hash("4k3/8/8/p6P/8/8/8/4K3 w - - 0 1")
+    );
+    assert_eq!(
+        hash("4k3/8/8/8/3P1p2/8/8/4K3 b - d3 0 1"),
+        hash("4k3/8/8/8/3P1p2/8/8/4K3 b - - 0 1")
+    );
+}
+
+#[test]
+fn test_zobrist_incremental_matches_fen() {
+    fn check(board: &Board, depth: usize) {
+        let fen: String = board.to_fen().to_string();
+        let parsed: Board = Board::from_str(&fen).unwrap();
+        assert_eq!(board.zobrist(), parsed.zobrist(), "{fen}");
+
+        if board.checkers.is_empty() {
+            let null: Board = board.null_move();
+            let null_fen: String = null.to_fen().to_string();
+            let parsed: Board = Board::from_str(&null_fen).unwrap();
+            assert_eq!(null.zobrist(), parsed.zobrist(), "null move: {null_fen}");
+        }
+
+        if depth > 0 {
+            for mv in gen_moves::<AllMoves>(board) {
+                check(&board.make_move(mv), depth - 1);
+            }
+        }
+    }
+
+    for fen in [
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "4k3/2p1p3/8/3P1P2/3p1p2/8/2P1P3/4K3 b - - 0 1",
+    ] {
+        check(&Board::from_str(fen).unwrap(), 2);
+    }
+}

@@ -215,10 +215,10 @@ impl FromStr for Board {
                     return Err(BoardParseError::InvalidEnPassantTarget);
                 }
 
-                board.zobrist.hash_enpassant(ep_square);
                 Some(ep_square)
             }
         };
+        board.zobrist.0 ^= board.enpassant_hash();
 
         board.fifty_move = halfmove_str
             .parse::<u8>()

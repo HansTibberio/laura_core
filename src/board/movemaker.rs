@@ -17,7 +17,7 @@
     along with Laura-Core. If not, see <https://www.gnu.org/licenses/>.
 */
 
-use crate::zobrist::{KEY_SIDE, castle_key, enpassant_key, piece_square_key};
+use crate::zobrist::{KEY_SIDE, capturable_enpassant_key, castle_key, piece_square_key};
 #[allow(unused_imports)]
 use crate::{
     AllMoves, BitBoard, Board, CastleRights, Color, Move, MoveType, Piece, PieceType, SanBuffered,
@@ -31,6 +31,16 @@ use crate::{get_rook_attacks, get_rook_rays};
 // Source: https://github.com/dede1751/carp/blob/main/chess/src/movegen/make_move.rs
 
 impl Board {
+    /// Contribution of the en passant square to the [`Zobrist`] hash of this position:
+    /// zero unless a pawn of the side to move attacks that square.
+    #[inline(always)]
+    pub(crate) fn enpassant_hash(&self) -> u64 {
+        match self.enpassant_square {
+            Some(square) => capturable_enpassant_key(square, self.side, self.allied_pawns()),
+            None => 0,
+        }
+    }
+
     /// Executes a move on the chessboard, updating the board state, castling rights,
     /// en passant square, fifty-move rule counter, and [`Zobrist`] hash accordingly.
     ///
@@ -145,14 +155,14 @@ impl Board {
 
         // Update en passant square and Zobrist hash
         board.enpassant_square = None;
-        if let Some(square) = self.enpassant_square {
-            hash ^= enpassant_key(square);
-        }
+        hash ^= self.enpassant_hash();
 
         if move_type == MoveType::DoublePawn {
             let enpassant_target: Square = src.forward(us);
             board.enpassant_square = Some(enpassant_target);
-            hash ^= enpassant_key(enpassant_target);
+            let their_pawns: u64 =
+                board.pieces_bitboard[PieceType::Pawn as usize].0 & sides[them as usize];
+            hash ^= capturable_enpassant_key(enpassant_target, them, BitBoard(their_pawns));
         }
 
         // Update castling rights and Zobrist hash
@@ -235,10 +245,8 @@ impl Board {
         // Reset the en passant square.
         board.enpassant_square = None;
 
-        // If there was an en passant square, update the Zobrist hash for it.
-        if let Some(square) = self.enpassant_square {
-            board.zobrist.hash_enpassant(square);
-        }
+        // If the en passant square was part of the Zobrist hash, remove it.
+        board.zobrist.0 ^= self.enpassant_hash();
 
         // Clear the checkers state.
         board.checkers = BitBoard::EMPTY;

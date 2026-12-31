@@ -19,7 +19,7 @@
 
 use core::fmt;
 
-use crate::{CastleRights, Piece, Square};
+use crate::{BitBoard, CastleRights, Color, Piece, Square, get_pawn_attacks};
 
 /// A 2D array containing Zobrist hash keys for each piece on every square.
 /// This is used to represent piece-square combinations in the hash calculation.
@@ -75,6 +75,21 @@ pub(crate) fn piece_square_key(piece: Piece, square: Square) -> u64 {
 #[inline(always)]
 pub(crate) fn enpassant_key(square: Square) -> u64 {
     unsafe { *KEY_ENPASSANT.get_unchecked(square.to_index()) }
+}
+
+/// Zobrist key of an en passant target on `square`, or zero if none of the `pawns` of
+/// `side` (the side to move) attacks it.
+///
+/// Positions that only differ in an en passant square nobody can use are the same
+/// position, so they must have the same hash to be recognised as transpositions.
+#[inline(always)]
+pub(crate) fn capturable_enpassant_key(square: Square, side: Color, pawns: BitBoard) -> u64 {
+    // The pawns attacking `square` stand where an enemy pawn on it would attack.
+    if (get_pawn_attacks(!side, square) & pawns).is_empty() {
+        0
+    } else {
+        enpassant_key(square)
+    }
 }
 
 /// Zobrist key of the castling rights `castle`.
