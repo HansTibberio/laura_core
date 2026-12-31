@@ -113,14 +113,14 @@ This executes the move e2e4 (pawn to e4) and asserts the updated board position.
 
 ## Benchmarks  
 
-**Test system:** AMD Ryzen 5 5600G (3.9 GHz), 32 GB DDR4 3200 MHz, Windows 10
+**Test system:** AMD Ryzen 9 270 (4.0 GHz), 16 GB DDR5 5600 MT/s, Windows 11
 
 |Position (Depth)|Black Magics|Black Magics + Native*|BMI2|BMI2 + Native*|
 |-|-|-|-|-|
-|**Start Position (6)**|410 MN/s|625 MN/s|434 MN/s|640 MN/s|
-| **Kiwipete (5)**|531 MN/s|840 MN/s|564 MN/s|910 MN/s|
+|**Start Position (6)**|779 MN/s|1848 MN/s|819 MN/s|1874 MN/s|
+| **Kiwipete (5)**|960 MN/s|2970 MN/s|988 MN/s|2955 MN/s|
 
-**\*** Compiled with `RUSTFLAGS="-C target-cpu=native"` for hardware-specific optimization.  
+**\*** Compiled with `RUSTFLAGS="-C target-cpu=native"` for hardware-specific optimization. On this processor it also enables the AVX-512 code path.  
 
 ## Changelog
 
