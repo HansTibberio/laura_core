@@ -335,3 +335,108 @@ fn test_fen_requires_one_king_per_side() {
         "White must have exactly one king"
     );
 }
+
+#[test]
+fn test_fen_requires_consistent_en_passant() {
+    let invalid: [&str; 6] = [
+        // No pawn to capture
+        "4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1",
+        "4k3/8/8/8/4p3/8/8/4K3 b - d3 0 1",
+        // The piece in front is not an enemy pawn
+        "4k3/8/8/3nP3/8/8/8/4K3 w - d6 0 1",
+        "4k3/8/8/3PP3/8/8/8/4K3 w - d6 0 1",
+        // The en passant square is occupied
+        "4k3/8/3n4/3pP3/8/8/8/4K3 w - d6 0 1",
+        // Wrong rank for the side to move
+        "4k3/8/8/8/3Pp3/8/8/4K3 w - d3 0 1",
+    ];
+    for fen in invalid {
+        assert_eq!(
+            Board::from_str(fen),
+            Err(BoardParseError::InvalidEnPassantTarget),
+            "{fen}"
+        );
+    }
+
+    let valid: [&str; 3] = [
+        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+        "4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1",
+        // No pawn can capture en passant, but the double push is consistent
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+    ];
+    for fen in valid {
+        let board: Board = Board::from_str(fen).unwrap();
+        assert!(perft(&board, 2) > 0, "{fen}");
+    }
+}
+
+#[test]
+fn test_fen_requires_consistent_castling_rights() {
+    let invalid: [(&str, Color); 6] = [
+        // Missing rook
+        ("4k3/8/8/8/8/8/8/4K3 w K - 0 1", Color::White),
+        ("4k3/8/8/8/8/8/8/4K2R w Q - 0 1", Color::White),
+        ("4k2r/8/8/8/8/8/8/4K3 b q - 0 1", Color::Black),
+        // King away from its initial square
+        ("4k3/8/8/8/8/8/8/3K3R w K - 0 1", Color::White),
+        // The piece in the corner is not an own rook
+        ("4k3/8/8/8/8/8/8/4K2N w K - 0 1", Color::White),
+        ("R3k3/8/8/8/8/8/8/4K3 b q - 0 1", Color::Black),
+    ];
+    for (fen, color) in invalid {
+        assert_eq!(
+            Board::from_str(fen),
+            Err(BoardParseError::InconsistentCastlingRights(color)),
+            "{fen}"
+        );
+    }
+
+    for rights in ["KQkq", "Kq", "Qk", "-"] {
+        let fen: String = format!("r3k2r/8/8/8/8/8/8/R3K2R w {rights} - 0 1");
+        assert!(Board::from_str(&fen).is_ok(), "{fen}");
+    }
+}
+
+#[test]
+fn test_fen_rejects_opponent_in_check() {
+    let invalid: [&str; 6] = [
+        "4k3/8/8/8/8/8/8/4RK2 w - - 0 1",
+        "4k3/8/8/8/8/8/8/4rK2 b - - 0 1",
+        "4k3/8/8/8/B7/8/8/4K3 w - - 0 1",
+        "4k3/8/3N4/8/8/8/8/4K3 w - - 0 1",
+        "4k3/3P4/8/8/8/8/8/4K3 w - - 0 1",
+        // Adjacent kings
+        "8/8/8/8/8/8/4k3/4K3 w - - 0 1",
+    ];
+    for fen in invalid {
+        assert_eq!(
+            Board::from_str(fen),
+            Err(BoardParseError::OpponentInCheck),
+            "{fen}"
+        );
+    }
+
+    // The side to move may be in check
+    let board: Board = Board::from_str("4k3/8/8/8/8/8/8/4RK2 b - - 0 1").unwrap();
+    assert_eq!(board.side(), Color::Black);
+    assert!(!board.checkers.is_empty());
+}
+
+#[test]
+fn test_fen_requires_eight_ranks() {
+    let invalid: [&str; 4] = [
+        // Nine ranks: the last one would wrap around to the eighth rank
+        "4k3/8/8/8/8/8/8/R3K3/N7 w - - 0 1",
+        "4k3/8/8/8/8/8/8/4K3/8 w - - 0 1",
+        // Fewer than eight ranks
+        "4k3/8/8/8/8/8/4K3 w - - 0 1",
+        "k6K w - - 0 1",
+    ];
+    for fen in invalid {
+        assert_eq!(
+            Board::from_str(fen),
+            Err(BoardParseError::InvalidBoardLayout),
+            "{fen}"
+        );
+    }
+}

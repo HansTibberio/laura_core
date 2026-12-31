@@ -97,11 +97,22 @@ pub enum BoardParseError {
     /// The castling rights field is invalid.
     InvalidCastlingRights(CastleRightsParseError),
 
+    /// The given side has a castling right without its king and the corresponding rook
+    /// on their initial squares.
+    InconsistentCastlingRights(Color),
+
+    /// The side that is not to move is in check, so its king could be captured.
+    OpponentInCheck,
+
     /// The en passant target square is syntactically invalid.
     InvalidEnPassantSquare(SquareParseError),
 
     /// The en passant square has an invalid rank (must be rank 3 or 6).
     InvalidEnPassantRank,
+
+    /// The en passant square does not match the position: it must be empty, on the
+    /// rank the opponent's pawn just skipped, with that pawn right in front of it.
+    InvalidEnPassantTarget,
 
     /// The halfmove clock is not a valid number.
     InvalidHalfmoveClock,
@@ -157,12 +168,30 @@ impl fmt::Display for BoardParseError {
                 write!(f, "Invalid castling rights: {}", err)
             }
 
+            BoardParseError::InconsistentCastlingRights(color) => {
+                let side: &str = match color {
+                    Color::White => "White",
+                    Color::Black => "Black",
+                };
+                write!(
+                    f,
+                    "{} has castling rights without its king and rook on their initial squares",
+                    side
+                )
+            }
+
+            BoardParseError::OpponentInCheck => f.write_str("The side not to move is in check"),
+
             BoardParseError::InvalidEnPassantSquare(err) => {
                 write!(f, "{}", err)
             }
 
             BoardParseError::InvalidEnPassantRank => {
                 f.write_str("Invalid en passant rank (must be rank 3 or 6)")
+            }
+
+            BoardParseError::InvalidEnPassantTarget => {
+                f.write_str("En passant square does not follow an enemy double pawn push")
             }
 
             BoardParseError::InvalidHalfmoveClock => f.write_str("Invalid halfmove clock value"),

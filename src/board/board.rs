@@ -20,7 +20,9 @@
 use core::fmt::Write;
 use core::str::FromStr;
 
-use crate::{BitBoard, BoardParseError, CastleRights, Color, File, Piece, Rank, Square, Zobrist};
+use crate::{
+    BitBoard, BoardParseError, CastleRights, Color, File, Piece, PieceType, Rank, Square, Zobrist,
+};
 
 use super::FenBuffer;
 
@@ -139,6 +141,7 @@ impl FromStr for Board {
 
         let mut board: Board = Self::empty();
         let mut count: i32 = 0;
+        let mut rows: usize = 1;
 
         let (mut file, mut rank) = (File::A, Rank::Eight);
         for token in board_str.chars() {
@@ -150,6 +153,7 @@ impl FromStr for Board {
 
                     rank = rank.down();
                     count = 0;
+                    rows += 1;
                 }
                 '1'..='8' => {
                     for _ in '1'..=token {
@@ -168,7 +172,7 @@ impl FromStr for Board {
             }
         }
 
-        if count != 8 {
+        if count != 8 || rows != 8 {
             return Err(BoardParseError::InvalidBoardLayout);
         }
 
@@ -196,6 +200,21 @@ impl FromStr for Board {
                 if !matches!(ep_square.rank(), Rank::Three | Rank::Six) {
                     return Err(BoardParseError::InvalidEnPassantRank);
                 }
+
+                // Making an en passant capture relies on the captured pawn being there.
+                let them: Color = !board.side;
+                let expected_rank: Rank = match board.side {
+                    Color::White => Rank::Six,
+                    Color::Black => Rank::Three,
+                };
+                if ep_square.rank() != expected_rank
+                    || board.piece_on(ep_square).is_some()
+                    || board.piece_on(ep_square.forward(them))
+                        != Some(Piece::new(PieceType::Pawn, them))
+                {
+                    return Err(BoardParseError::InvalidEnPassantTarget);
+                }
+
                 board.zobrist.hash_enpassant(ep_square);
                 Some(ep_square)
             }
@@ -225,6 +244,35 @@ impl FromStr for Board {
             if kings.count_bits() != 1 {
                 return Err(BoardParseError::InvalidKingCount(color));
             }
+        }
+
+        // Castling moves the rook without checking that it is there.
+        for (color, king, king_rook, queen_rook) in [
+            (Color::White, Square::E1, Square::H1, Square::A1),
+            (Color::Black, Square::E8, Square::H8, Square::A8),
+        ] {
+            let kingside: bool = castle_rights.has_kingside(color);
+            let queenside: bool = castle_rights.has_queenside(color);
+            let rook: Option<Piece> = Some(Piece::new(PieceType::Rook, color));
+            let king_home: bool = board.piece_on(king) == Some(Piece::new(PieceType::King, color));
+
+            if (kingside || queenside) && !king_home
+                || kingside && board.piece_on(king_rook) != rook
+                || queenside && board.piece_on(queen_rook) != rook
+            {
+                return Err(BoardParseError::InconsistentCastlingRights(color));
+            }
+        }
+
+        // The king of the side not to move must not be capturable. `attackers` looks for
+        // enemies of the side to move, so it is evaluated from the opponent's side.
+        let opponent_king: Square = board.enemy_king().lsb_square();
+        board.side = !board.side;
+        let opponent_in_check: bool =
+            board.attacked_square(opponent_king, board.combined_bitboard());
+        board.side = !board.side;
+        if opponent_in_check {
+            return Err(BoardParseError::OpponentInCheck);
         }
 
         board.checkers = board.checkers();
